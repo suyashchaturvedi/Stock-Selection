@@ -12,9 +12,11 @@ st.set_page_config(page_title="Stock Screener", layout="wide")
 st.title("📈 Stock Screener Dashboard")
 
 # ---------------- CACHE ---------------- #
-@st.cache_data
+# ttl: re-download prices at most once an hour instead of caching forever.
+# Tickers arrive as a tuple (hashable); the engine expects a list.
+@st.cache_data(ttl=3600, show_spinner=False)
 def cached_run(tickers):
-    return run_stock_selection(tickers)
+    return run_stock_selection(list(tickers))
 
 # ---------------- SIDEBAR ---------------- #
 st.sidebar.header("🔧 Controls")
@@ -92,6 +94,11 @@ def plot_stock_chart(ticker):
     if df.empty:
         return None
 
+    # Newer yfinance returns (Price, Ticker) MultiIndex columns even for a
+    # single ticker; flatten so df['Close'] is a Series.
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
     df['SMA20'] = df['Close'].rolling(20).mean()
     df['SMA50'] = df['Close'].rolling(50).mean()
 
@@ -109,6 +116,8 @@ def plot_stock_chart(ticker):
     return fig
 
 # ---------------- MAIN ---------------- #
+# Results live in session_state so they survive the reruns Streamlit does on
+# every widget change (chart selection, filter sliders) after the button click.
 if run_button:
 
     tickers = get_tickers()
@@ -117,86 +126,91 @@ if run_button:
         st.warning("No tickers provided")
         st.stop()
 
-    st.write(f"📌 Running for {len(tickers)} tickers")
-
-    with st.spinner("Analyzing stocks..."):
+    with st.spinner(f"Analyzing {len(tickers)} stocks..."):
         try:
-            df = cached_run(tickers)
+            st.session_state["results"] = cached_run(tuple(tickers))
+            st.session_state["n_tickers"] = len(tickers)
         except Exception as e:
             st.error(f"Error: {e}")
             st.stop()
 
-    if df.empty:
-        st.warning("No data returned")
-        st.stop()
+df = st.session_state.get("results")
 
-    st.success("Analysis Complete")
+if df is None:
+    st.info("Choose tickers in the sidebar and click 🚀 Run Screener.")
+    st.stop()
 
-    # ---------------- KPI ---------------- #
-    col1, col2, col3, col4 = st.columns(4)
+st.write(f"📌 Results for {st.session_state['n_tickers']} tickers")
 
-    col1.metric("Total Stocks", len(df))
-    col2.metric("Avg RSI", round(df['RSI'].mean(), 2))
-    col3.metric("Bullish Count", int((df['Above_SMA9'] == 1).sum()))
-    col4.metric("High RR (>2)", int((df['RR'] > 2).sum()))
+if df.empty:
+    st.warning("No data returned")
+    st.stop()
 
-    # ---------------- FILTER ---------------- #
-    df_filtered = df.copy()
+# ---------------- KPI ---------------- #
+col1, col2, col3, col4 = st.columns(4)
 
-    if bullish_only:
-        df_filtered = df_filtered[df_filtered['Above_SMA9'] == 1]
+col1.metric("Total Stocks", len(df))
+col2.metric("Avg RSI", round(df['RSI'].mean(), 2))
+col3.metric("Bullish Count", int((df['Above_SMA9'] == 1).sum()))
+col4.metric("High RR (>2)", int((df['RR'] > 2).sum()))
 
-    if macd_positive:
-        df_filtered = df_filtered[df_filtered['MACD'] == 1]
+# ---------------- FILTER ---------------- #
+df_filtered = df.copy()
 
-    df_filtered = df_filtered[df_filtered['RSI'] >= min_rsi]
-    df_filtered = df_filtered[df_filtered['Target %'] >= min_target_pct]
+if bullish_only:
+    df_filtered = df_filtered[df_filtered['Above_SMA9'] == 1]
 
-    # Safe RR filter (optional)
-    df_filtered = df_filtered[df_filtered['RR'].notna()]
-    df_filtered = df_filtered[df_filtered['RR'] >= min_rr]
+if macd_positive:
+    df_filtered = df_filtered[df_filtered['MACD'] == 1]
 
-    # ---------------- RANK SCORE ---------------- #
-    df_filtered['RankScore'] = (
-        df_filtered['Score'] * 0.6 +
-        df_filtered['RR'].fillna(0) * 0.4
+df_filtered = df_filtered[df_filtered['RSI'] >= min_rsi]
+df_filtered = df_filtered[df_filtered['Target %'] >= min_target_pct]
+
+# Safe RR filter (optional)
+df_filtered = df_filtered[df_filtered['RR'].notna()]
+df_filtered = df_filtered[df_filtered['RR'] >= min_rr].copy()
+
+# ---------------- RANK SCORE ---------------- #
+df_filtered['RankScore'] = (
+    df_filtered['Score'] * 0.6 +
+    df_filtered['RR'].fillna(0) * 0.4
+)
+
+df_top = df_filtered.sort_values(
+    by="RankScore", ascending=False
+).head(top_n)
+
+# ---------------- TABS ---------------- #
+tab1, tab2, tab3 = st.tabs(["📊 All Stocks", "✅ Filtered", "🔥 Top Trades"])
+
+with tab1:
+    st.dataframe(df, width='stretch')
+
+with tab2:
+    st.dataframe(df_filtered, width='stretch')
+
+with tab3:
+    st.dataframe(df_top, width='stretch')
+
+# ---------------- CHART ---------------- #
+st.subheader("📈 Stock Chart")
+
+if not df_top.empty:
+    selected_ticker = st.selectbox(
+        "Select stock",
+        df_top['ticker']
     )
 
-    df_top = df_filtered.sort_values(
-        by="RankScore", ascending=False
-    ).head(top_n)
+    chart = plot_stock_chart(selected_ticker)
 
-    # ---------------- TABS ---------------- #
-    tab1, tab2, tab3 = st.tabs(["📊 All Stocks", "✅ Filtered", "🔥 Top Trades"])
+    if chart:
+        st.plotly_chart(chart, width='stretch')
+    else:
+        st.warning("No chart data")
 
-    with tab1:
-        st.dataframe(df, use_container_width=True)
-
-    with tab2:
-        st.dataframe(df_filtered, use_container_width=True)
-
-    with tab3:
-        st.dataframe(df_top, use_container_width=True)
-
-    # ---------------- CHART ---------------- #
-    st.subheader("📈 Stock Chart")
-
-    if not df_top.empty:
-        selected_ticker = st.selectbox(
-            "Select stock",
-            df_top['ticker']
-        )
-
-        chart = plot_stock_chart(selected_ticker)
-
-        if chart:
-            st.plotly_chart(chart, use_container_width=True)
-        else:
-            st.warning("No chart data")
-
-    # ---------------- DOWNLOAD ---------------- #
-    st.download_button(
-        "⬇️ Download Top Trades",
-        df_top.to_csv(index=False),
-        "top_trades.csv"
-    )
+# ---------------- DOWNLOAD ---------------- #
+st.download_button(
+    "⬇️ Download Top Trades",
+    df_top.to_csv(index=False),
+    "top_trades.csv"
+)
