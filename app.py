@@ -4,7 +4,7 @@ import numpy as np
 import yfinance as yf
 import plotly.graph_objects as go
 
-from stock_selection_v1 import run_stock_selection
+from stock_selection_v1 import run_stock_selection, apply_filters
 
 # ---------------- PAGE CONFIG ---------------- #
 st.set_page_config(page_title="Stock Screener", layout="wide")
@@ -154,26 +154,15 @@ col2.metric("Avg RSI", round(df['RSI'].mean(), 2))
 col3.metric("Bullish Count", int((df['Above_SMA9'] == 1).sum()))
 col4.metric("High RR (>2)", int((df['RR'] > 2).sum()))
 
-# ---------------- FILTER ---------------- #
-df_filtered = df.copy()
-
-if bullish_only:
-    df_filtered = df_filtered[df_filtered['Above_SMA9'] == 1]
-
-if macd_positive:
-    df_filtered = df_filtered[df_filtered['MACD'] == 1]
-
-df_filtered = df_filtered[df_filtered['RSI'] >= min_rsi]
-df_filtered = df_filtered[df_filtered['Target %'] >= min_target_pct]
-
-# Safe RR filter (optional)
-df_filtered = df_filtered[df_filtered['RR'].notna()]
-df_filtered = df_filtered[df_filtered['RR'] >= min_rr].copy()
-
-# ---------------- RANK SCORE ---------------- #
-df_filtered['RankScore'] = (
-    df_filtered['Score'] * 0.6 +
-    df_filtered['RR'].fillna(0) * 0.4
+# ---------------- FILTER + RANK SCORE ---------------- #
+# Same rules the backtest uses (see apply_filters in stock_selection_v1.py)
+df_filtered = apply_filters(
+    df,
+    min_rsi=min_rsi,
+    min_rr=min_rr,
+    min_target_pct=min_target_pct,
+    bullish_only=bullish_only,
+    macd_positive=macd_positive,
 )
 
 df_top = df_filtered.sort_values(
