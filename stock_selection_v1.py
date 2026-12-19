@@ -36,7 +36,8 @@ def download_single(ticker, start, end):
             auto_adjust=True,
             progress=False
         )
-    except:
+    except Exception as e:
+        print(f"Single download failed for {ticker}: {e}")
         return None
 
 
@@ -119,10 +120,10 @@ def bearish_engulfing(df):
 def compute_pivots(df):
     df2 = df.reset_index()
 
-    curr_month = df2['Date'].iloc[-1].month
-    prev_month = 12 if curr_month == 1 else curr_month - 1
-
-    prev_df = df2[df2['Date'].dt.month == prev_month]
+    # Match on year + month so data from the same month a year ago
+    # (or a January/December boundary) is never mixed in.
+    months = df2['Date'].dt.to_period('M')
+    prev_df = df2[months == months.iloc[-1] - 1]
 
     if prev_df.empty:
         return None
